@@ -43,14 +43,13 @@ const ac = () => (audioCtx ||= new (window.AudioContext || window.webkitAudioCon
 
 function midiToFreq(m) { return 440 * Math.pow(2, (m - 69) / 12); }
 
-// Convierte clases de altura en frecuencias ascendentes (octava base 4)
-function pcsToFreqs(pcs) {
-  let prev = -Infinity;
+function ascendingMidi(pcs, firstMidi = 60 + pcs[0]) {
+  let prev = firstMidi - 1;
   return pcs.map(pc => {
-    let midi = 60 + pc;               // octava 4
-    while (midi <= prev) midi += 12;  // forzar arpegio ascendente
+    let midi = prev + 1;
+    while (midi % 12 !== pc) midi++;
     prev = midi;
-    return midiToFreq(midi);
+    return midi;
   });
 }
 
@@ -76,15 +75,34 @@ function playNote(freq, start, dur = 0.55, gain = 0.22) {
   });
 }
 
-function playArpeggio(pcs, step = 0.42) {
+function playArpeggio(pcs, step = 0.42, firstMidi) {
   const ctx = ac();
   if (ctx.state === 'suspended') ctx.resume();
   const t0 = ctx.currentTime + 0.05;
-  pcsToFreqs(pcs).forEach((f, i) => playNote(f, t0 + i * step));
+  ascendingMidi(pcs, firstMidi).forEach((midi, i) => playNote(midiToFreq(midi), t0 + i * step));
 }
 
 function pcsForOctaves(pcs, octaves = 1) {
   return octaves === 2 ? [...pcs, pcs[0], pcs[1], pcs[2], pcs[0]] : pcs;
+}
+
+// Registro de partida de la digitación sugerida, indexado por clase de altura.
+const violinTonicMidi = [60, 61, 62, 63, 64, 65, 66, 55, 56, 69, 58, 59];
+const openStrings = [76, 69, 62, 55];
+const firstPosition = ['0', '−1', '1', '−2', '2', '3', '+3'];
+const highFingerings = {
+  83: ['14', ''], 84: ['13', 'III'], 85: ['+13', 'III'],
+  86: ['14', 'III'], 87: ['+14', 'III'], 88: ['13', 'V'],
+  89: ['14', 'V'], 90: ['+14', 'V'], 91: ['13', 'VII'],
+  92: ['+13', 'VII'], 93: ['14', 'VII'],
+};
+
+function violinFingering(midi) {
+  if (midi >= 83) return highFingerings[midi];
+  const stringIndex = openStrings.findIndex(open => open <= midi);
+  const finger = firstPosition[midi - openStrings[stringIndex]];
+  const number = `${stringIndex + 1}${finger.slice(-1)}`;
+  return [finger.length === 2 ? finger[0] + number : number, ''];
 }
 
 /* =========================================================
@@ -162,10 +180,22 @@ function renderPresentation() {
     : degrees;
   presentationName.textContent = presentedArpeggio.name;
   presentationQuality.textContent = presentedType === 'mayores' ? 'Arpegio mayor' : 'Arpegio menor';
-  presentationNotes.innerHTML = sequence.map((note, i) =>
-    `<span class="presentation-note note-${i % 3}"><b>${sequenceDegrees[i]}</b>${note}</span>`
-  ).join('');
-  presentationCode.innerHTML = `<span>Digitación base</span>${presentedArpeggio.code.map(code => `<code>${code}</code>`).join('')}`;
+  const twoOctaves = presentedOctaves === 2;
+  const { pcs, code } = presentedArpeggio;
+  const fingerings = twoOctaves
+    ? ascendingMidi(pcsForOctaves(pcs, 2), violinTonicMidi[pcs[0]]).map(violinFingering)
+    : code.map(number => [number, '']);
+  presentationNotes.classList.toggle('is-two-octaves', twoOctaves);
+  presentationNotes.innerHTML = sequence.map((note, i) => {
+    const [number, position] = fingerings[i];
+    const [name, alias] = note.split('(');
+    return `<span class="presentation-note note-${i % 3}">
+      <b>${sequenceDegrees[i]}</b>
+      <span>${name}${alias ? `<small>(${alias}</small>` : ''}</span>
+      <code>${number}${position ? `<small>Pos. ${position}</small>` : ''}</code>
+    </span>`;
+  }).join('');
+  presentationCode.textContent = twoOctaves ? 'Cuerda–dedo · Digitación sugerida' : 'Cuerda–dedo';
   presentationPlay.textContent = `▶ Escuchar · ${presentedOctaves} ${presentedOctaves === 1 ? 'octava' : 'octavas'}`;
   octaveButtons.forEach(button => button.classList.toggle('is-active', Number(button.dataset.octaves) === presentedOctaves));
 }
@@ -194,7 +224,10 @@ octaveButtons.forEach(button => button.addEventListener('click', () => {
   renderPresentation();
 }));
 presentationPlay.addEventListener('click', () => {
-  if (presentedArpeggio) playArpeggio(pcsForOctaves(presentedArpeggio.pcs, presentedOctaves));
+  if (!presentedArpeggio) return;
+  const { pcs } = presentedArpeggio;
+  const firstMidi = presentedOctaves === 2 ? violinTonicMidi[pcs[0]] : undefined;
+  playArpeggio(pcsForOctaves(pcs, presentedOctaves), 0.42, firstMidi);
 });
 presentationClose.addEventListener('click', closePresentation);
 presentation.addEventListener('click', event => { if (event.target === presentation) closePresentation(); });
